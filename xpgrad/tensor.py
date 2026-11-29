@@ -1,9 +1,12 @@
+from math import prod
+from string import ascii_uppercase
+
 import numpy as np
 from numpy.typing import ArrayLike
 
 from xpgrad.graph import DType, Node, Shape, show
 from xpgrad.interp import run
-from xpgrad.ops import Add, Binary, Buffer, Const, Expand, Mul, Reshape
+from xpgrad.ops import Add, Binary, Buffer, Const, Expand, Mul, Reshape, Tanh, Sum, Einsum
 
 type Operand = Tensor | float
 
@@ -16,10 +19,7 @@ class Tensor:
     array.flags.writeable = False
     self.node = Buffer(array)
   @classmethod
-  def of(cls, node: Node) -> Tensor:
-    t = object.__new__(cls)
-    t.node = node
-    return t
+  def of(cls, node: Node) -> Tensor: t = object.__new__(cls); t.node = node; return t
   @property
   def shape(self) -> Shape: return self.node.shape
   @property
@@ -28,11 +28,40 @@ class Tensor:
   def show(self) -> str: return show(self.node)
   def __repr__(self): return f"Tensor({self.dtype.name}{list(self.shape)})"
   def __bool__(self): raise TypeError("tensor does not work as bool")
-  # ---- ops ----
+  # binary ops
   def __add__(self, x: Operand) -> Tensor: return _binary(Add, self, x)
   def __radd__(self, x: Operand) -> Tensor: return _binary(Add, self, x, swap=True)
   def __mul__(self, x: Operand) -> Tensor: return _binary(Mul, self, x)
   def __rmul__(self, x: Operand) -> Tensor: return _binary(Mul, self, x, swap=True)
+  # unary ops
+  def tanh(self) -> Tensor: return Tensor.of(Tanh(self.node))
+  def sum(self, axis: int | Shape | None = None, keepdims: bool = False) -> Tensor:
+    ndim = len(self.shape)
+    match axis:
+      case None: axes = tuple(range(ndim))
+      case int(): axes = (axis,)
+      case _: axes = axis
+    if any(not -ndim <= a < ndim for a in axes): raise ValueError(f"no axis {axis} in {self}")
+    out = Sum(self.node, tuple(sorted(a % ndim for a in axes))) # -1 becomes the last axis
+    if keepdims: return Tensor.of(out)
+    kept = tuple(n for i, n in enumerate(self.shape) if i not in out.axes)
+    return Tensor.of(Reshape(out, kept))
+  def __matmul__(self, y: Tensor) -> Tensor:
+    if not isinstance(y, Tensor) or min(len(self.shape), len(y.shape)) < 2:
+      raise ValueError("matmul needs two tensors with 2 or more dims")
+    batch = np.broadcast_shapes(self.shape[:-2], y.shape[:-2])
+    b = ascii_uppercase[:len(batch)] # caps for batches so no overlap with ijk
+    return Tensor.of(Einsum(
+      _broadcast(self.node, batch + self.shape[-2:]),
+      _broadcast(y.node, batch + y.shape[-2:]),
+      f"{b}ij,{b}jk->{b}ik"
+    ))
+  # composed ones
+  def __neg__(self) -> Tensor: return self * -1
+  def __sub__(self, x: Operand) -> Tensor: return self + Tensor.of(_node(x, self.dtype)) * -1
+  def __rsub__(self, x: Operand) -> Tensor: return -self + x
+  def sigmoid(self) -> Tensor: return 0.5 * (1 + (0.5 * self).tanh())
+  def mean(self) -> Tensor: return self.sum() * (1 / prod(self.shape))
 
 # elevate operand to node
 def _node(x: Operand, dtype: DType) -> Node:

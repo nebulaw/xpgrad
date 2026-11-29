@@ -1,5 +1,6 @@
 from dataclasses import field
 from math import prod
+from re import fullmatch
 from typing import Protocol
 
 from xpgrad.graph import DType, Node, Shape
@@ -67,6 +68,35 @@ class Expand(Unary):
     if len(self.to) != len(self.x.shape) or any(a not in (1, b) for a, b in zip(self.x.shape, self.to)):
       raise ValueError(f"can't expand {self.x} to {self.to}")
     return self.to, self.x.dtype
+
+class Tanh(Unary): pass
+
+class Sum(Unary):
+  axes: Shape
+  def infer(self):
+    _check_shape(self.axes)
+    ndim = len(self.x.shape)
+    if self.axes != tuple(sorted(set(self.axes))) or any(a >= ndim for a in self.axes):
+      raise ValueError(f"can't sum {self.x} over {self.axes}")
+    return tuple(1 if i in self.axes else n for i, n in enumerate(self.x.shape)), self.x.dtype
+
+class Einsum(Binary):
+  spec: str
+  # this is minimalistic einsum check
+  def infer(self):
+    # divide einsum notation in groups
+    parts = fullmatch(r"([a-zA-Z]*),([a-zA-Z]*)->([a-zA-Z]*)", self.spec)
+    if parts is None or self.x.dtype != self.y.dtype: raise ValueError(f"invalid einsum {self.spec!r} for {self.x} and {self.y}")
+    a, b, out = parts.groups()
+    # now verify sizes of each part
+    sizes: dict[str, int] = {}
+    for letters, operand in ((a, self.x), (b, self.y)):
+      if len(letters) != len(operand.shape): raise ValueError(f"{self.spec!r} doesn't match {operand}")
+      for c, n in zip(letters, operand.shape):
+        if sizes.setdefault(c, n) != n: raise ValueError(f"axis {c} is both {sizes[c]} and {n}")
+    if len(set(out)) != len(out) or not set(out) <= sizes.keys(): raise ValueError(f"invalid einsum output in {self.spec!r}")
+    return tuple(sizes[c] for c in out), self.x.dtype
+
 
 
 
