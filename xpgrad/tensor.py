@@ -11,17 +11,21 @@ from xpgrad.ops import Add, Binary, Buffer, Const, Expand, Mul, Reshape, Tanh, S
 type Operand = Tensor | float
 
 class Tensor:
-  __slots__ = ("node",)
+  __slots__ = ("node", "grad")
   __array_ufunc__ = None # numpy will bring back operators to us
   node: Node
-  def __init__(self, data: ArrayLike, dtype: str = "float32"):
+  grad: Tensor | None
+  def __init__(self, data: ArrayLike, dtype: str = "float32", *, requires_grad: bool = False):
     array = np.array(data, dtype)
     array.flags.writeable = False
-    self.node = Buffer(array)
+    self.node = Buffer(array, self if requires_grad else None)
+    self.grad = None
   @classmethod
-  def of(cls, node: Node) -> Tensor: t = object.__new__(cls); t.node = node; return t
+  def of(cls, node: Node) -> Tensor: t = object.__new__(cls); t.node, t.grad = node, None; return t
   @property
   def shape(self) -> Shape: return self.node.shape
+  @property
+  def requires_grad(self) -> bool: return isinstance(self.node, Buffer) and self.node.owner is self
   @property
   def dtype(self) -> DType: return self.node.dtype
   def numpy(self) -> np.ndarray: return run(self.node)[0]
@@ -56,12 +60,20 @@ class Tensor:
       _broadcast(y.node, batch + y.shape[-2:]),
       f"{b}ij,{b}jk->{b}ik"
     ))
+  def reshape(self, *shape: int) -> Tensor: return Tensor.of(Reshape(self.node, shape))
+  def expand(self, *shape: int) -> Tensor: return Tensor.of(Expand(self.node, shape))
   # composed ones
   def __neg__(self) -> Tensor: return self * -1
   def __sub__(self, x: Operand) -> Tensor: return self + Tensor.of(_node(x, self.dtype)) * -1
   def __rsub__(self, x: Operand) -> Tensor: return -self + x
   def sigmoid(self) -> Tensor: return 0.5 * (1 + (0.5 * self).tanh())
   def mean(self) -> Tensor: return self.sum() * (1 / prod(self.shape))
+  def backward(self) -> None:
+    from xpgrad.grad import grads # to avoid diamond problem
+    if self.shape != (): raise ValueError(f"backward() needs a scalar and got {self}")
+    for n, g in grads(self.node).items():
+      if isinstance(n, Buffer) and isinstance(t := n.owner, Tensor):
+        t.grad = g if t.grad is None else t.grad + g
 
 # elevate operand to node
 def _node(x: Operand, dtype: DType) -> Node:
