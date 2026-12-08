@@ -74,6 +74,12 @@ class Tensor:
     for n, g in grads(self.node).items():
       if isinstance(n, Buffer) and isinstance(t := n.owner, Tensor):
         t.grad = g if t.grad is None else t.grad + g
+  def assign(self, data: ArrayLike) -> None:
+    if not isinstance(self.node, Buffer): raise ValueError("only a leaf tensor can be assigned")
+    array = np.array(data, self.dtype.name)
+    if array.shape != self.shape: raise ValueError(f"can't assign {list(array.shape)} to {self}")
+    array.flags.writeable = False
+    self.node = Buffer(array, self.node.owner)
 
 # elevate operand to node
 def _node(x: Operand, dtype: DType) -> Node:
